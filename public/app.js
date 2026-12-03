@@ -284,6 +284,16 @@
     }
   }
 
+  function safeHistoryPushState() {
+    if (typeof history === "undefined" || !history.pushState || typeof window === "undefined") return;
+    try {
+      history.pushState({ ksr: true }, "", window.location && window.location.href ? window.location.href : "/");
+    } catch (error) {
+      // Some test runners (e.g. jsdom) reject pushState on about:blank documents.
+      // The UI only needs the navigation state for the in-browser flow, so fail gracefully.
+    }
+  }
+
   if (typeof window !== "undefined") {
     var _appHistoryReady = false;
     setTimeout(function() { _appHistoryReady = true; }, 500);
@@ -292,14 +302,10 @@
       if (!_appHistoryReady) return;
       navigateUp();
       // Re-push so subsequent back presses continue to navigate up
-      if (typeof history !== "undefined" && history.pushState) {
-        history.pushState({ ksr: true }, "", window.location.href);
-      }
+      safeHistoryPushState();
     });
 
-    if (typeof history !== "undefined" && history.pushState) {
-      history.pushState({ ksr: true }, "", window.location.href);
-    }
+    safeHistoryPushState();
   }
 
   var navStudentCard = $("#navStudentCard");
@@ -893,14 +899,16 @@
 
     // Table Header
     var hasPed = !!data.hasPed;
+    var totalMax = data.totalMax || 500;
+    var totalLabel = "Total (" + totalMax + ")";
     var ths = "<tr><th>#</th><th>Roll No</th><th style='text-align:left;'>Student Name</th><th>Stream</th>";
     data.subjects.forEach(function (sub) {
       ths += "<th>" + esc(sub) + "</th>";
     });
     if (hasPed) {
-      ths += "<th class='col-tot500'>Total (500)</th><th>PED</th><th class='col-total'>Grand Total</th></tr>";
+      ths += "<th class='col-tot500'>" + esc(totalLabel) + "</th><th>PED</th><th class='col-total'>Grand Total</th></tr>";
     } else {
-      ths += "<th class='col-total'>Total</th></tr>";
+      ths += "<th class='col-total'>" + esc(totalLabel) + "</th></tr>";
     }
 
     var h = "<thead>" + ths + "</thead><tbody>";
@@ -912,7 +920,9 @@
         "<td class='col-name'>" + esc(st.name) + "</td>" +
         "<td class='col-stream'>" + esc(domainLabel(st.stream)) + "</td>";
 
-      var failCutoff = (data.exam === "CU 1") ? 35 : ((data.grade === "12") ? 45 : 30);
+      var failCutoff = (data.failThreshold != null)
+        ? data.failThreshold
+        : ((data.exam === "CU 1" || /^CU\s*2/i.test(data.exam || "")) ? 35 : ((data.grade === "12") ? 45 : 30));
       data.subjects.forEach(function (sub) {
         var mark = (st.marks && st.marks[sub] != null && st.marks[sub] !== "") ? st.marks[sub] : "-";
         var isFail = false;
