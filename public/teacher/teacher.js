@@ -17,7 +17,101 @@
   var subjectCols   = [];      // subject short codes
   var currentSubjectFull = {}; // subject short code -> full name
   var dirtyRolls    = {};      // rollNo → { marks: { subj: val } }
+  var authSavePaused = false;  // preserve pending marks until the teacher signs in again
+  var autoSaveFailed = false;  // stop repeated background retries after a save error
   var converterOn   = false;   // converter toggle state
+  var draftContext = null;
+  var draftStorageFailed = false;
+  var DRAFT_PREFIX = "teacher_marks_draft_v1:";
+  var displayedContext = null;
+
+  function teacherIdentity() {
+    var info = getTeacherInfo();
+    return String(info && (info.user || info.email) || "").trim().toLowerCase();
+  }
+
+  function currentContext() {
+    return { user: teacherIdentity(), grade: currentGrade, stream: currentStream, exam: getEffectiveExam() };
+  }
+
+  function sameContext(a, b) {
+    return a && b && a.user === b.user && a.grade === b.grade && a.stream === b.stream && a.exam === b.exam;
+  }
+
+  // Keep only pending cells, scoped to the teacher and the original gradebook.
+  // A confirmed server write is the only event that removes the draft.
+  function persistDraft() {
+    var changed = Object.keys(dirtyRolls).length > 0;
+    if (changed && !draftContext) draftContext = currentContext();
+    if (!draftContext || !draftContext.user) return;
+    try {
+      if (changed) {
+        localStorage.setItem(DRAFT_PREFIX + draftContext.user, JSON.stringify({
+          context: draftContext, marks: dirtyRolls,
+          subjectMaxMarks: subjectMaxMarks, converterOn: converterOn
+        }));
+      } else {
+        localStorage.removeItem(DRAFT_PREFIX + draftContext.user);
+        draftContext = null;
+      }
+      draftStorageFailed = false;
+    } catch (e) {
+      draftStorageFailed = true;
+    }
+  }
+
+  function restoreDraft() {
+    var user = teacherIdentity();
+    if (!user) return false;
+    // A different teacher must never submit or see the previous teacher's draft.
+    if (draftContext && draftContext.user !== user) {
+      persistDraft();
+      dirtyRolls = {};
+      draftContext = null;
+      studentRows = [];
+      undoStack = [];
+      redoStack = [];
+    }
+    var draft;
+    try {
+      draft = draftContext && draftContext.user === user && Object.keys(dirtyRolls).length
+        ? { context: draftContext, marks: dirtyRolls, subjectMaxMarks: subjectMaxMarks, converterOn: converterOn }
+        : JSON.parse(localStorage.getItem(DRAFT_PREFIX + user) || "null");
+    }
+    catch (e) { return false; }
+    if (!draft || !draft.context || draft.context.user !== user || !draft.marks ||
+        typeof draft.marks !== "object" || Array.isArray(draft.marks) || !Object.keys(draft.marks).length) return false;
+    draftContext = draft.context;
+    dirtyRolls = draft.marks;
+    currentGrade = draftContext.grade;
+    currentStream = draftContext.stream;
+    var part = /^CU 2 - (.+)$/.exec(draftContext.exam);
+    currentExam = part ? "CU 2" : draftContext.exam;
+    if (part) currentPart = part[1];
+    subjectMaxMarks = draft.subjectMaxMarks || {};
+    converterOn = !!draft.converterOn;
+    if (converterToggle) converterToggle.checked = converterOn;
+    localStorage.setItem("teacher_grade", currentGrade);
+    document.querySelectorAll(".grade-btn, .stream-card, .tab-btn, .sub-tab-btn").forEach(function (el) {
+      var active = el.dataset.grade === currentGrade || el.dataset.stream === currentStream ||
+        el.dataset.exam === currentExam || el.dataset.part === currentPart;
+      el.classList.toggle("active", active);
+    });
+    authSavePaused = false;
+    // Restore for review; do not silently retry a failed write after a reload.
+    autoSaveFailed = true;
+    return true;
+  }
+
+  function applyPendingMarks() {
+    studentRows.forEach(function (student) {
+      var pending = dirtyRolls[student.rollNo];
+      if (!pending || pending.exams) return;
+      student.marks = Object.assign({}, student.marks || {}, pending);
+      // Render restored values from their normalized /100 marks.
+      if (student.rawMarks) Object.keys(pending).forEach(function (subject) { delete student.rawMarks[subject]; });
+    });
+  }
 
   function getEffectiveExam() {
     if (currentExam === "CU 2") {
@@ -342,7 +436,10 @@
   wireStreamCards();
   wireSeriesButtons();
   wireExamTabs();
-  if (saveBtn) saveBtn.addEventListener("click", saveAll);
+  if (saveBtn) saveBtn.addEventListener("click", function () {
+    autoSaveFailed = false;
+    saveAll(false);
+  });
   var refreshBtn = $("#refreshBtn");
   if (refreshBtn) {
     refreshBtn.addEventListener("click", function () {
@@ -602,13 +699,15 @@
       else b.classList.remove("active");
 
       b.addEventListener("click", function () {
-        btns.forEach(function (x) { x.classList.remove("active"); });
-        b.classList.add("active");
-        currentGrade = b.dataset.grade;
-        localStorage.setItem("teacher_grade", currentGrade);
-        updateGradeStreamVisibility();
-        resetDirty();
-        loadData();
+        if (b.dataset.grade === currentGrade) return;
+        saveBeforeContextSwitch(function () {
+          btns.forEach(function (x) { x.classList.remove("active"); });
+          b.classList.add("active");
+          currentGrade = b.dataset.grade;
+          localStorage.setItem("teacher_grade", currentGrade);
+          updateGradeStreamVisibility();
+          loadData();
+        });
       });
     });
     updateGradeStreamVisibility();
@@ -724,6 +823,10 @@
   }
 
   function logout() {
+    persistDraft();
+    authSavePaused = Object.keys(dirtyRolls).length > 0 || authSavePaused;
+    ++loadDataSeq; // Ignore responses that belong to the ended session.
+    if (autoSaveTimer) { clearTimeout(autoSaveTimer); autoSaveTimer = null; }
     token = "";
     localStorage.removeItem("teacher_token");
     localStorage.removeItem("teacher_info");
@@ -834,6 +937,11 @@
       if (adminSubjWrap) adminSubjWrap.style.display = "none";
       var paperSetterBtn = $("#paperSetterNavBtn");
       if (paperSetterBtn) paperSetterBtn.style.display = "none";
+      if (authSavePaused && Object.keys(dirtyRolls).length > 0) {
+        if (saveStatusText) saveStatusText.textContent = "Sign-in required — unsaved marks are still on this page. Sign in to save them.";
+        if (saveStatus) saveStatus.classList.add("has-changes");
+        showMsg("Your session ended before these marks were saved. Sign in again; the pending marks are being kept on this page.", "error");
+      }
     } else {
       if (loginModal) loginModal.style.display = "none";
       if (layout) layout.style.display = "";
@@ -869,8 +977,27 @@
       } else if (badge) {
         badge.style.display = "none";
       }
-      autoSelectTeacherStream();
-      loadData();
+      var resumeSave = authSavePaused && draftContext && draftContext.user === teacherIdentity();
+      if (restoreDraft()) {
+        // Keep the grade, stream and exam attached to these pending cells.
+        // Selecting a teacher's default stream first would save to the wrong tab.
+        updateGradeStreamVisibility();
+        currentStream = draftContext.stream;
+        if (resumeSave) {
+          autoSaveFailed = false;
+          var recoveredContext = Object.assign({}, draftContext);
+          saveAll(true).then(function () {
+            if (token && sameContext(recoveredContext, currentContext())) loadData();
+          });
+        } else {
+          loadData();
+        }
+      } else {
+        authSavePaused = false;
+        autoSaveFailed = false;
+        autoSelectTeacherStream();
+        loadData();
+      }
     }
   }
 
@@ -1048,30 +1175,32 @@
     var cards = document.querySelectorAll(".stream-card");
     cards.forEach(function (c) {
       c.addEventListener("click", function () {
-        cards.forEach(function (x) { x.classList.remove("active"); });
-        c.classList.add("active");
-        currentStream = c.dataset.stream;
-        resetDirty();
+        if (c.dataset.stream === currentStream) return;
+        saveBeforeContextSwitch(function () {
+          cards.forEach(function (x) { x.classList.remove("active"); });
+          c.classList.add("active");
+          currentStream = c.dataset.stream;
 
-        // Reset series filter to "All Students" on stream switch to prevent filtering out students
-        currentSeries = "all";
-        var sCards = document.querySelectorAll(".series-card");
-        sCards.forEach(function (x) {
-          if (x.dataset.series === "all") x.classList.add("active");
-          else x.classList.remove("active");
+          // Reset series filter to "All Students" on stream switch to prevent filtering out students
+          currentSeries = "all";
+          var sCards = document.querySelectorAll(".series-card");
+          sCards.forEach(function (x) {
+            if (x.dataset.series === "all") x.classList.add("active");
+            else x.classList.remove("active");
+          });
+
+          // Always keep Save All Marks button visible for all streams and views
+          var moduleTabs = $("#examTabs");
+          if (currentStream === "PE - Analysis" || currentStream === "Rankwise") {
+            if (moduleTabs) moduleTabs.style.display = "none";
+          } else {
+            if (moduleTabs) moduleTabs.style.display = "";
+          }
+          updateCu2PartsBarVisibility();
+          if (saveBtn) saveBtn.style.display = "";
+
+          loadData();
         });
-
-        // Always keep Save All Marks button visible for all streams and views
-        var moduleTabs = $("#examTabs");
-        if (currentStream === "PE - Analysis" || currentStream === "Rankwise") {
-          if (moduleTabs) moduleTabs.style.display = "none";
-        } else {
-          if (moduleTabs) moduleTabs.style.display = "";
-        }
-        updateCu2PartsBarVisibility();
-        if (saveBtn) saveBtn.style.display = "";
-        
-        loadData();
       });
     });
   }
@@ -1091,29 +1220,39 @@
     var tabs = document.querySelectorAll(".tab-btn");
     tabs.forEach(function (t) {
       t.addEventListener("click", function () {
-        tabs.forEach(function (x) { x.classList.remove("active"); });
-        t.classList.add("active");
-        currentExam = t.dataset.exam;
-        updateCu2PartsBarVisibility();
-        resetDirty();
-        loadData();
+        if (t.dataset.exam === currentExam) return;
+        saveBeforeContextSwitch(function () {
+          tabs.forEach(function (x) { x.classList.remove("active"); });
+          t.classList.add("active");
+          currentExam = t.dataset.exam;
+          updateCu2PartsBarVisibility();
+          loadData();
+        });
       });
     });
 
     var subTabs = document.querySelectorAll(".sub-tab-btn");
     subTabs.forEach(function (st) {
       st.addEventListener("click", function () {
-        subTabs.forEach(function (x) { x.classList.remove("active"); });
-        st.classList.add("active");
-        currentPart = st.dataset.part;
-        resetDirty();
-        loadData();
+        if (st.dataset.part === currentPart) return;
+        saveBeforeContextSwitch(function () {
+          subTabs.forEach(function (x) { x.classList.remove("active"); });
+          st.classList.add("active");
+          currentPart = st.dataset.part;
+          loadData();
+        });
       });
     });
   }
 
   /* ═══════════ Load data from server ═══════════ */
   function loadData(silent) {
+    if (!token) return;
+    if (!sameContext(displayedContext, currentContext())) {
+      tBody.innerHTML = "";
+      if (mobileCardsEl) mobileCardsEl.innerHTML = "";
+      studentRows = [];
+    }
     updateOutOfBoxVisibility();
     updateCu2PartsBarVisibility();
     if (!silent) showMsg("Loading...", "info");
@@ -1134,6 +1273,7 @@
       headers: getAuthHeaders()
     })
       .then(function (r) {
+        if (reqId !== loadDataSeq) return { error: "Stale request" };
         return r.text().then(function (text) {
           if (r.status === 401) { logout(); throw new Error("Session expired. Please log in again."); }
           var d;
@@ -1154,28 +1294,35 @@
         studentRows = (d.students || []).slice().sort(function (a, b) {
           return (a.sNo || 0) - (b.sNo || 0);
         });
+        applyPendingMarks();
+        displayedContext = currentContext();
         titleEl.textContent = "Grade " + currentGrade + " — " + currentStream + " (" + formatExamName(effExam) + ")";
         renderTable();
-        if (!silent) hideMsg();
+        if (!silent && !Object.keys(dirtyRolls).length) hideMsg();
       })
       .catch(function (e) { if (!silent) showMsg("Network error: " + e.message, "error"); });
   }
 
   /* ═══════════ PE Analysis view ═══════════ */
   function loadPeAnalysis(silent) {
+    var reqId = ++loadDataSeq;
     fetch("/api/teacher/pe-analysis?grade=" + encodeURIComponent(currentGrade) +
           "&fresh=1&_t=" + Date.now(), {
       headers: getAuthHeaders()
     })
       .then(function (r) {
+        if (reqId !== loadDataSeq) return { error: "Stale request" };
         if (r.status === 401) { logout(); throw new Error("Session expired. Please log in again."); }
         return r.json();
       })
       .then(function (d) {
+        if (reqId !== loadDataSeq) return;
         if (d.error) { if (!silent) showMsg(d.error, "error"); return; }
         renderPeTable(d);
+        displayedContext = currentContext();
         filterRows();
-        if (!silent) hideMsg();
+        updateSaveState();
+        if (!silent && !Object.keys(dirtyRolls).length) hideMsg();
       })
       .catch(function (e) { if (!silent) showMsg("Network error: " + e.message, "error"); });
   }
@@ -1204,9 +1351,10 @@
       html += '<td class="col-student-name" title="' + esc(st.rollNo) + '"><div class="student-name-box"><span class="student-name-text">' + esc(st.name) + '</span><span class="student-roll-sub">' + esc(st.rollNo) + '</span></div></td>';
       html += '<td class="sno">' + esc(st.stream) + '</td>';
       exams.forEach(function (ex) {
-        var tot = st.exams[ex] ? st.exams[ex].total : 0;
+        var pending = dirtyRolls[st.rollNo] && dirtyRolls[st.rollNo].exams;
+        var tot = pending && pending[ex] !== undefined ? pending[ex] : (st.exams[ex] ? st.exams[ex].total : 0);
         var rank = st.exams[ex] ? st.exams[ex].domainRank : null;
-        var display = tot > 0 ? tot : "";
+        var display = pending && pending[ex] !== undefined ? tot : (tot > 0 ? tot : "");
         var rankTxt = rank ? " (#" + rank + ")" : "";
         var isAb = String(display).trim().toUpperCase() === "AB";
         html += '<td><input type="text" class="mark-input pe-mark-input' + (isAb ? ' is-absent' : '') + '" ' +
@@ -2214,36 +2362,41 @@
 
   /* ═══════════ Save to server ═══════════ */
   var isSaving = false;
+  var savePromise = null;
 
   function saveAll(silent) {
+    if (authSavePaused || !token) {
+      if (Object.keys(dirtyRolls).length > 0 && saveStatusText) {
+        saveStatusText.textContent = "Sign-in required — unsaved marks are still on this page.";
+      }
+      return Promise.resolve(false);
+    }
     if (isSaving) {
-      // If a save is already in flight, schedule another save after it completes
-      scheduleAutoSave();
-      return;
+      return savePromise || Promise.resolve(false);
     }
 
     var keys = Object.keys(dirtyRolls);
     if (!keys.length) {
       if (!silent) showMsg("Nothing to save — no changes detected.", "info");
-      return;
+      return Promise.resolve(true);
     }
 
-    isSaving = true;
-    var max = getOutOfMax();
-    var doConvert = converterOn && max !== 100;
+    persistDraft();
+    var saveContext = Object.assign({}, draftContext || currentContext());
+    if (!sameContext(saveContext, currentContext())) {
+      autoSaveFailed = true;
+      showMsg("These pending marks belong to another gradebook or teacher. Sign in with the original account to recover them.", "error");
+      return Promise.resolve(false);
+    }
+    var sentToken = token;
 
+    isSaving = true;
+
+    // onMarkInput already stores normalized /100 values. Re-converting here
+    // changes the mark and prevents acknowledgement from clearing the draft.
     var updates = keys.map(function (roll) {
       if (currentStream === "PE - Analysis" || currentStream === "Rankwise") {
         return { rollNo: roll, exams: Object.assign({}, dirtyRolls[roll].exams || dirtyRolls[roll]) };
-      }
-      // When converter is ON, convert dirty marks to /100 before saving
-      if (doConvert) {
-        var convertedMarks = {};
-        var raw = dirtyRolls[roll];
-        for (var subj in raw) {
-          convertedMarks[subj] = convertMarkValue(String(raw[subj]), max);
-        }
-        return { rollNo: roll, marks: convertedMarks };
       }
       return { rollNo: roll, marks: Object.assign({}, dirtyRolls[roll]) };
     });
@@ -2255,14 +2408,19 @@
     if (saveStatusText) saveStatusText.textContent = "Auto-saving…";
     showMsg((silent ? "Auto-saving " : "Saving ") + updates.length + " student(s)…", "info");
 
-    fetch("/api/teacher/save", {
+    savePromise = fetch("/api/teacher/save", {
       method: "POST",
       headers: Object.assign({ "Content-Type": "application/json" }, getAuthHeaders()),
-      body: JSON.stringify({ stream: currentStream, exam: getEffectiveExam(), updates: updates, grade: currentGrade })
+      body: JSON.stringify({ stream: saveContext.stream, exam: saveContext.exam, updates: updates, grade: saveContext.grade })
     })
     .then(function (r) {
       return r.text().then(function (text) {
-        if (r.status === 401) { logout(); throw new Error("Session expired. Please log in again."); }
+        if (r.status === 401) {
+          if (token === sentToken) logout();
+          var authError = new Error("Session expired. Please sign in again to save the pending marks.");
+          authError.authExpired = true;
+          throw authError;
+        }
         var d;
         try {
           d = JSON.parse(text);
@@ -2270,17 +2428,24 @@
           var cleanTxt = text.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
           d = { error: cleanTxt.substring(0, 150) || ("Server error (HTTP " + r.status + ")") };
         }
+        if (!r.ok && !d.error) d.error = "Save failed (HTTP " + r.status + ").";
         return d;
       });
     })
     .then(function (d) {
       isSaving = false;
       if (saveBtn) { saveBtn.classList.remove("saving"); saveBtn.innerHTML = '<svg viewBox="0 0 24 24" class="btn-ic"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg> Save All Marks'; }
-      if (d.error) {
-        showMsg("Error: " + d.error, "error");
+      if (d.error || d.success !== true || Number(d.count) !== updates.length) {
+        autoSaveFailed = true;
+        var saveError = d.error || ("The server confirmed " + (Number(d.count) || 0) + " of " + updates.length + " student(s). No pending marks were cleared; check the sheet and tap Save All Marks to retry.");
+        showMsg("Error: " + saveError, "error");
         updateSaveState();
-        return;
+        return false;
       }
+
+      // The teacher may have signed out while this request was in flight.
+      // Never acknowledge its values against another teacher's draft.
+      if (!sameContext(saveContext, draftContext)) return false;
 
       if (silent) {
         showMsg("Auto-saved " + d.count + " student(s)", "ok");
@@ -2288,13 +2453,6 @@
       } else {
         showMsg("Saved " + d.count + " student(s) successfully!", "ok");
       }
-
-      // Flash saved cells green
-      tBody.querySelectorAll(".mark-input.changed").forEach(function (inp) {
-        inp.classList.remove("changed");
-        inp.classList.add("saved");
-        setTimeout(function () { inp.classList.remove("saved"); }, 1500);
-      });
 
       // Clear only the keys/subjects that were saved in this batch
       updates.forEach(function (upd) {
@@ -2309,26 +2467,99 @@
             if (Object.keys(dirtyRolls[roll]).length === 0) {
               delete dirtyRolls[roll];
             }
+          } else if (upd.exams) {
+            var dirtyExams = dirtyRolls[roll].exams || dirtyRolls[roll];
+            for (var ex in upd.exams) {
+              if (dirtyExams[ex] === upd.exams[ex]) delete dirtyExams[ex];
+            }
+            if (dirtyRolls[roll].exams && Object.keys(dirtyRolls[roll].exams).length === 0) {
+              delete dirtyRolls[roll].exams;
+            }
+            if (Object.keys(dirtyRolls[roll]).length === 0) delete dirtyRolls[roll];
           } else {
             delete dirtyRolls[roll];
           }
         }
       });
 
+      document.querySelectorAll(".mark-input.changed").forEach(function (inp) {
+        var pending = dirtyRolls[inp.dataset.roll];
+        var stillPending = pending && (inp.dataset.exam
+          ? pending.exams && pending.exams[inp.dataset.exam] !== undefined
+          : pending[inp.dataset.subj] !== undefined);
+        if (stillPending) return;
+        inp.classList.remove("changed");
+        inp.classList.add("saved");
+        setTimeout(function () { inp.classList.remove("saved"); }, 1500);
+      });
+
+      autoSaveFailed = false;
       updateSaveState();
       recountFilled();
       renderSubjectStats();
+      return true;
     })
     .catch(function (e) {
       isSaving = false;
       if (saveBtn) { saveBtn.classList.remove("saving"); saveBtn.innerHTML = '<svg viewBox="0 0 24 24" class="btn-ic"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg> Save All Marks'; }
+      if (e.authExpired) {
+        if (Object.keys(dirtyRolls).length > 0) {
+          if (saveStatusText) saveStatusText.textContent = "Sign-in required — unsaved marks are still on this page.";
+          showMsg("Session expired. Sign in again to save the pending marks.", "error");
+        }
+        return false;
+      }
+      autoSaveFailed = true;
       showMsg("Network error: " + e.message, "error");
       updateSaveState();
+      return false;
+    })
+    .then(function (saved) {
+      isSaving = false;
+      savePromise = null;
+      return saved;
     });
+    return savePromise;
   }
+
+  function saveBeforeContextSwitch(switchContext) {
+    var nextContext = function () {
+      undoStack = [];
+      redoStack = [];
+      switchContext();
+    };
+    if (autoSaveTimer) { clearTimeout(autoSaveTimer); autoSaveTimer = null; }
+    if (!Object.keys(dirtyRolls).length) {
+      nextContext();
+      return;
+    }
+    autoSaveFailed = false;
+    function savePendingBatch() {
+      saveAll(false).then(function (saved) {
+        if (!saved) return;
+        if (Object.keys(dirtyRolls).length) {
+          savePendingBatch();
+        } else {
+          nextContext();
+        }
+      });
+    }
+    savePendingBatch();
+  }
+
+  window.addEventListener("beforeunload", function (event) {
+    persistDraft();
+    if (Object.keys(dirtyRolls).length > 0) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+
+  window.addEventListener("pagehide", persistDraft);
 
   function scheduleAutoSave() {
     if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    if (authSavePaused || autoSaveFailed || !token) return;
     if (saveStatusText) saveStatusText.textContent = "Auto-save in 3s…";
     autoSaveTimer = setTimeout(function () {
       autoSaveTimer = null;
@@ -2337,17 +2568,19 @@
   }
 
   /* ═══════════ Helpers ═══════════ */
-  function resetDirty() {
-    if (autoSaveTimer) { clearTimeout(autoSaveTimer); autoSaveTimer = null; }
-    dirtyRolls = {};
-    updateSaveState();
-  }
-
   function updateSaveState() {
+    persistDraft();
     var changed = Object.keys(dirtyRolls).length;
     if (!saveStatusText || !saveStatus) return;
     if (changed) {
-      saveStatusText.textContent = changed + " student" + (changed === 1 ? "" : "s") + " with unsaved changes — auto-saving shortly";
+      if (authSavePaused || !token) {
+        saveStatusText.textContent = "Sign-in required — " + changed + " student" + (changed === 1 ? "" : "s") + " with unsaved changes kept on this page";
+      } else if (autoSaveFailed) {
+        saveStatusText.textContent = changed + " student" + (changed === 1 ? "" : "s") + " still unsaved — tap Save All Marks to retry";
+      } else {
+        saveStatusText.textContent = changed + " student" + (changed === 1 ? "" : "s") + " with unsaved changes — auto-saving shortly";
+      }
+      if (draftStorageFailed) saveStatusText.textContent += " — browser backup unavailable; keep this page open";
       saveStatus.classList.add("has-changes");
       if (saveBtn) saveBtn.setAttribute("aria-label", "Save changes for " + changed + " student" + (changed === 1 ? "" : "s"));
       scheduleAutoSave();

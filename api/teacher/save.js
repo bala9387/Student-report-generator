@@ -10,6 +10,7 @@ function requireAuth(req) {
 }
 
 module.exports = async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const origin = req.headers.origin || '';
   const allowed = origin === 'https://ksraksharaacademy.vercel.app'
     || origin.endsWith('.vercel.app')
@@ -28,12 +29,13 @@ module.exports = async (req, res) => {
   const accInfo = teacherUser && teacherAccounts.ACCOUNTS && teacherAccounts.ACCOUNTS[teacherUser];
   const allowedStreams = accInfo ? accInfo.allowedStreams : null;
 
+  let grade = (req.query && req.query.grade) || '12';
   try {
     let body = req.body || {};
     if (typeof body === 'string') {
       try { body = JSON.parse(body); } catch(e) {}
     }
-    const grade = body.grade || (req.query && req.query.grade) || '12';
+    grade = body.grade || grade;
     const allowedCodes = accInfo ? teacherAccounts.getTeacherAllowedCodes(accInfo, grade) : null;
 
     // --- Force-refresh action: bust cache and re-fetch fresh data from Google Sheets ---
@@ -49,6 +51,10 @@ module.exports = async (req, res) => {
     }
 
     // --- Normal save action ---
+    if (!Array.isArray(body.updates) || body.updates.length === 0) {
+      return res.status(400).json({ error: 'No student changes were submitted.' });
+    }
+
     let result;
     if (body.stream === 'PE - Analysis' || body.stream === 'Rankwise') {
       result = await teacherApi.updatePeTotals(body.updates, grade);
@@ -58,9 +64,14 @@ module.exports = async (req, res) => {
       result = await teacherApi.updateStudentMarks(body.stream, body.exam, body.updates, allowedCodes, allowedStreams, grade);
     }
 
+    if (!result || result.success !== true || Number(result.count) !== body.updates.length) {
+      throw new Error(`The spreadsheet did not confirm all submitted students (${result && result.count || 0} of ${body.updates.length}).`);
+    }
+
     api.bustCache(grade);
     return res.status(200).json(result);
   } catch (err) {
-    return res.status(400).json({ error: err.message });
+    api.bustCache(grade);
+    return res.status(err.statusCode || 400).json({ error: err.message, code: err.code });
   }
 };

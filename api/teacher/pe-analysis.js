@@ -8,6 +8,7 @@ function requireAuth(req) {
 }
 
 module.exports = async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
@@ -20,7 +21,7 @@ module.exports = async (req, res) => {
   const grade = q.grade || '12';
 
   try {
-    const data = await teacherApi.getPeAnalysis(grade);
+    const data = await teacherApi.getPeAnalysis(grade, q.fresh === '1' || !!q._t);
     return res.status(200).json(data);
   } catch (err) {
     return res.status(400).json({ error: err.message });

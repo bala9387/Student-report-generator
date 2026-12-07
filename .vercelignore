@@ -1,0 +1,9 @@
+.env
+.env.*
+scratch/
+tmp/
+reports/
+.claude/
+report_template/
+biomaths_report_card.png
+updated_report_card.png

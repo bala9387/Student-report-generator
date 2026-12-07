@@ -13,6 +13,36 @@ The portal is **read-only** — it never writes to the sheet.
 
 ## How to run
 
+### Teacher portal and saving marks
+
+The teacher portal requires the Node server (`npm install`, then `npm start`) or
+the Vercel serverless deployment. A static Python server cannot authenticate
+teachers or save marks. Run the regression suite with `npm test`.
+
+Saving uses the Google Sheets API. Configure both values in the hosting
+environment (or the ignored `.env` file for local development):
+
+- `GOOGLE_SERVICE_ACCOUNT_EMAIL`: `client_email` from an active service account JSON key.
+- `GOOGLE_PRIVATE_KEY`: the matching `private_key`, including the BEGIN/END lines.
+  Both actual newlines and escaped `\n` are supported.
+
+Enable the Google Sheets API for that account's project and share each grade's
+spreadsheet with the service account as **Editor**. Redeploy after changing hosted
+environment variables. There is no embedded credential fallback.
+
+`invalid_grant: account not found` means Google rejected the configured service
+account. Restore that account or configure a replacement account and matching
+key; signing into the teacher portal again cannot repair the Sheets connection.
+Do not paste private keys into chat or commit them to the repository.
+
+Pending marks are kept as a draft in the same browser, scoped to the signed-in
+teacher and the selected grade, class and exam. After a save error, refresh or
+expired session, sign in with the same teacher account, review the recovered
+marks, then choose **Save All Marks**. A draft is removed only after the server
+confirms the write. Clearing browser storage also clears these local drafts.
+
+The instructions below describe the original read-only parent portal.
+
 **Recommended — local server** (required for the *live* Google Sheets read, because Google
 only grants cross-origin access to a real `http(s)` origin):
 

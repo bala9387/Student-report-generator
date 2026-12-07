@@ -15,6 +15,7 @@ function requireAuth(req) {
 }
 
 module.exports = async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const origin = req.headers.origin || '';
   const allowed = origin === 'https://ksraksharaacademy.vercel.app'
     || origin.endsWith('.vercel.app')
@@ -96,7 +97,7 @@ module.exports = async (req, res) => {
     if (stream === "Rankwise" && teacherUser !== "aksharaacademy") {
       return res.status(403).json({ error: "Access denied: Rankwise view is restricted to Master Administrator." });
     }
-    const data = await teacherApi.getTeacherData(stream, exam, grade);
+    const data = await teacherApi.getTeacherData(stream, exam, grade, q.fresh === '1' || !!q._t);
     return res.status(200).json(data);
   } catch (err) {
     return res.status(400).json({ error: err.message });

@@ -163,33 +163,7 @@ app.get('/api/teacher/pe-analysis', requireAuth, async (req, res) => {
   }
 });
 
-app.post('/api/teacher/save', requireAuth, express.json({ limit: '10mb' }), async (req, res) => {
-  try {
-    const body = req.body || {};
-    const grade = body.grade || req.query.grade || '12';
-
-    if (body.action === 'refresh') {
-      api.bustCache(grade);
-      await api.getData(grade);
-      return res.json({ ok: true, message: 'Data refreshed from Google Sheets successfully.', grade });
-    }
-
-    let result;
-    if (body.stream === "PE - Analysis" || body.stream === "Rankwise") {
-      result = await teacherApi.updatePeTotals(body.updates, grade);
-    } else if (body.stream === "Mentor Report") {
-      result = await teacherApi.updateMentorLinks(body.exam, body.updates, grade);
-    } else {
-      const acc = req.teacherUser && teacherAccounts.ACCOUNTS[req.teacherUser];
-      const allowedCodes = acc ? teacherAccounts.getTeacherAllowedCodes(acc, grade) : req.allowedCodes;
-      result = await teacherApi.updateStudentMarks(body.stream, body.exam, body.updates, allowedCodes, req.allowedStreams, grade);
-    }
-    api.bustCache(grade);
-    res.json(result);
-  } catch (err) {
-    res.status(400).json({ error: err.message });
-  }
-});
+app.post('/api/teacher/save', require('./api/teacher/save.js'));
 
 app.post('/api/teacher/upload-excel', requireAuth, express.json({ limit: '20mb' }), async (req, res) => {
   try {

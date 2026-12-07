@@ -18,13 +18,14 @@ function checkRateLimit(ip) {
 }
 
 // Clean up old entries periodically
-setInterval(() => {
+const rateLimitCleanup = setInterval(() => {
   const now = Date.now();
   for (const ip of Object.keys(loginAttempts)) {
     loginAttempts[ip] = loginAttempts[ip].filter(t => now - t < RATE_LIMIT_WINDOW);
     if (loginAttempts[ip].length === 0) delete loginAttempts[ip];
   }
 }, 5 * 60 * 1000);
+rateLimitCleanup.unref();
 
 module.exports = async (req, res) => {
   if (req.method !== 'POST') {
@@ -40,7 +41,7 @@ module.exports = async (req, res) => {
       body = {};
     }
 
-    const action = req.query.action || body.action || '';
+    const action = (req.query && req.query.action) || body.action || '';
 
     // Action 1: Change Password
     if (action === 'change-password' || req.url.includes('change-password')) {
@@ -59,12 +60,12 @@ module.exports = async (req, res) => {
         return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
       }
 
-      const validLogin = teacherAccounts.verifyTeacherLogin(user, currentPass);
+      const validLogin = teacherAccounts.verifyTeacherLogin(user.user, currentPass);
       if (!validLogin || !validLogin.ok) {
         return res.status(400).json({ error: 'Current password is incorrect.' });
       }
 
-      const updated = teacherAccounts.updateTeacherPassword(user, newPass);
+      const updated = teacherAccounts.updateTeacherPassword(user.user, newPass);
       if (!updated) return res.status(500).json({ error: 'Failed to update password.' });
       return res.status(200).json({ ok: true, message: 'Password updated successfully!' });
     }
@@ -141,7 +142,7 @@ module.exports = async (req, res) => {
     const authRes = teacherAccounts.verifyTeacherLogin(userVal, passVal);
 
     if (authRes && authRes.ok) {
-      const expires = Date.now() + 2 * 60 * 60 * 1000; // 2 hours
+      const expires = Date.now() + 8 * 60 * 60 * 1000; // Match the local portal's 8-hour staff session.
       const token = authToken.sign(expires, authRes.user);
       return res.status(200).json({ ok: true, token, expires, until: expires, teacher: authRes });
     }

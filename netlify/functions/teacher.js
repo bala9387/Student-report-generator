@@ -1,6 +1,7 @@
 const teacherApi = require('../../lib/teacherApi.js');
 const authToken = require('../../lib/authToken.js');
 const teacherAccounts = require('../../lib/teacherAccounts.js');
+const reportApi = require('../../lib/reportApi.js');
 
 function requireAuth(event) {
   const hdr = event.headers.authorization || event.headers.Authorization || '';
@@ -72,6 +73,14 @@ exports.handler = async (event) => {
       if (event.httpMethod !== 'POST') return { statusCode: 405, body: 'Method Not Allowed' };
       const body = JSON.parse(event.body || '{}');
       const targetGrade = body.grade || grade;
+      if (body.action === 'refresh') {
+        reportApi.bustCache(targetGrade);
+        await reportApi.getData(targetGrade, true);
+        return { statusCode: 200, body: JSON.stringify({ ok: true, grade: targetGrade }) };
+      }
+      if (!Array.isArray(body.updates) || !body.updates.length) {
+        return { statusCode: 400, body: JSON.stringify({ error: 'No student changes were submitted.' }) };
+      }
       let result;
       if (body.stream === 'PE - Analysis' || body.stream === 'Rankwise') {
         result = await teacherApi.updatePeTotals(body.updates, targetGrade);
@@ -80,6 +89,11 @@ exports.handler = async (event) => {
       } else {
         const targetCodes = accInfo ? teacherAccounts.getTeacherAllowedCodes(accInfo, targetGrade) : allowedCodes;
         result = await teacherApi.updateStudentMarks(body.stream, body.exam, body.updates, targetCodes, allowedStreams, targetGrade);
+      }
+      reportApi.bustCache(targetGrade);
+      if (!result || result.success !== true || Number(result.count) !== body.updates.length) {
+        throw new Error('The spreadsheet did not confirm all submitted students. Keep the pending marks and retry.');
+      }
       return { statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(result) };
     }
 
@@ -121,6 +135,7 @@ exports.handler = async (event) => {
 
     return { statusCode: 404, body: JSON.stringify({ error: 'Endpoint not found' }) };
   } catch (err) {
-    return { statusCode: 400, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: err.message }) };
+    reportApi.bustCache();
+    return { statusCode: err.statusCode || 400, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: err.message, code: err.code }) };
   }
 };
