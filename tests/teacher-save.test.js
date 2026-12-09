@@ -102,6 +102,54 @@ test('Grade 10 Symphony Full Portion II saves AI to its rotated column and verif
   assert.equal(Object.keys(cells).length, 2);
 });
 
+test('Grade 11 Full Portion II writes PED and Total after the existing TE 2 block', async () => {
+  const grade11Roll = 'TESTH1101';
+  const calls = { writes: [] };
+  const sheets = {
+    spreadsheets: {
+      get: async () => ({ data: { sheets: [{ properties: { sheetId: 0, title: 'PCBM', gridProperties: { columnCount: 69 } } }] } }),
+      values: {
+        get: async () => ({ data: { values: [[], [], [], [1, grade11Roll]] } }),
+        batchUpdate: async request => {
+          calls.writes.push(request);
+          return { data: { totalUpdatedCells: request.requestBody.data.length } };
+        },
+      },
+    },
+  };
+  const data = {
+    modes: {
+      'Bio - Maths': {
+        subjects: ['PHY', 'CHE', 'MAT', 'BIO', 'ENG', 'TAM', 'PED'],
+        students: {
+          [grade11Roll]: {
+            rollNo: grade11Roll, name: 'Example Student', sNo: 1,
+            marks: {
+              'CU 2 - II Full': { PHY: 10, CHE: 20, MAT: 30, BIO: 40, ENG: 50, TAM: 60, PED: '', Total: 210 },
+              'TE 2': { PHY: 10, CHE: 20, MAT: 30, BIO: 40, ENG: 50, TAM: 60, PED: '', Total: 210 },
+            },
+          },
+        },
+      },
+    },
+  };
+  const teacherApi = loadModule('lib/teacherApi.js', {
+    './reportApi.js': { getData: async () => data, bustCache() {} },
+    './googleSheetsClient.js': { getSheetsClient: async () => sheets },
+  });
+  const save = examName => teacherApi.updateStudentMarks(
+    'Bio - Maths', examName, [{ rollNo: grade11Roll, marks: { PED: 10 } }], ['PED'], ['Bio - Maths'], '11'
+  );
+
+  await save('Full Portion - II Full');
+  await save('TE 2');
+  assert.equal(calls.writes.length, 2);
+  const fullCells = Object.fromEntries(calls.writes[0].requestBody.data.map(cell => [cell.range, cell.values[0][0]]));
+  const halfCells = Object.fromEntries(calls.writes[1].requestBody.data.map(cell => [cell.range, cell.values[0][0]]));
+  assert.deepEqual(fullCells, { "'PCBM'!AW4": 10, "'PCBM'!AX4": 220 });
+  assert.deepEqual(halfCells, { "'PCBM'!AN4": 10, "'PCBM'!AO4": 220 });
+});
+
 for (const [description, input, expected] of [
   ['absence', 'AB', 'AB'],
   ['lowercase absence', ' ab ', 'AB'],

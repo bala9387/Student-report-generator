@@ -197,7 +197,7 @@
           DATA.modes[resp.mode.label] = resp.mode;
           currentMentorUrl = resp.mentorReportUrl || null;
           $("#downloadBtn").hidden = false;
-          renderExamReport(resp.mode, resp.student, resp.exam);
+          renderExamReport(resp.mode, resp.student, resp.exam, resp.failThreshold);
         } else if (resp.reason === "not-conducted") {
           if (resp.mentorReportUrl) {
             currentMentorUrl = resp.mentorReportUrl;
@@ -335,7 +335,7 @@
   $("#printBtn").addEventListener("click", function () { window.print(); });
   $("#downloadBtn").addEventListener("click", function () {
     if (!currentPDF) return;
-    if (currentPDF.type === "exam") buildExamPDF(currentPDF.mode, currentPDF.student, currentPDF.exam);
+    if (currentPDF.type === "exam") buildExamPDF(currentPDF.mode, currentPDF.student, currentPDF.exam, currentPDF.failThreshold);
     else if (currentPDF.type === "top-school") buildSchoolTopPDF();
     else if (currentPDF.type === "top-stream") buildStreamTopPDF();
     else if (currentPDF.type === "slow-learners") buildSlowLearnersPDF();
@@ -404,7 +404,7 @@
 
   function markCell(val, absent, isTop, isFail) {
     if (absent) return '<span class="your-mark is-absent" style="color:#94a3b8;">AB</span>';
-    if (val == null || val === "AB" || val === "ab" || val === "") return '<span class="your-mark">0</span>';
+    if (val == null || val === "") return '<span class="your-mark">&mdash;</span>';
     if (isFail) {
       return '<span class="your-mark is-fail" style="color:#dc2626;font-weight:700;">' + val +
         ' <span style="display:inline-block;padding:1px 5px;font-size:0.72em;background:rgba(220,38,38,0.1);color:#dc2626;border-radius:3px;margin-left:4px;font-weight:700;vertical-align:middle;">Fail</span></span>';
@@ -438,12 +438,18 @@
     return rank + (total ? " / " + total : "");
   }
 
+  function examFailCutoff(exam, grade, apiThreshold) {
+    if (apiThreshold != null && apiThreshold !== "" && isFinite(Number(apiThreshold))) return Number(apiThreshold);
+    if (exam === "CU 1" || exam.indexOf("CU 2") === 0) return 35;
+    return grade === "12" || grade === "XII" ? 45 : 30;
+  }
+
 
   // ----- EXAM report (single exam, subject-wise) -----
-  function renderExamReport(m, s, exam) {
+  function renderExamReport(m, s, exam, failThreshold) {
     var host = $("#report");
     host.innerHTML = "";
-    currentPDF = { type: "exam", mode: m, student: s, exam: exam };
+    currentPDF = { type: "exam", mode: m, student: s, exam: exam, failThreshold: failThreshold };
     currentMode = exam;
     updateToolbarModeOptions(true, exam);
     updateToolbarGradeOptions(currentStudentGrade);
@@ -492,21 +498,22 @@
     
     var isClass12 = (currentStudentGrade === "12" || currentStudentGrade === "XII" || !currentStudentGrade) ||
                     (typeof $("#grade") !== "undefined" && $("#grade") && ($("#grade").value === "12" || $("#grade").value === "XII"));
-    var failCutoff = isClass12 ? 45 : 30;
+    var failCutoff = examFailCutoff(exam, currentStudentGrade, failThreshold);
 
     m.subjects.forEach(function (code) {
       var full = (m.subjectFull && m.subjectFull[code] && m.subjectFull[code] !== code) ? m.subjectFull[code] : getSubjectFullName(code);
       body += "<tr><td class='subj'>" + esc(full) + " <small style='color:#8a93a3'>(" + esc(code) + ")</small></td>";
       var rawVal = s.marks[exam][code];
       var isAbsent = (rawVal === "AB" || rawVal === "ab");
-      var val = (rawVal == null || isAbsent || rawVal === "") ? 0 : rawVal;
-      var numVal = parseFloat(val) || 0;
+      var hasMark = rawVal != null && rawVal !== "" && !isAbsent;
+      var val = hasMark ? rawVal : null;
+      var numVal = hasMark ? (parseFloat(rawVal) || 0) : 0;
       var cs = m.classStats[exam] && m.classStats[exam].subjects[code];
       var isTop = cs && numVal > 0 && numVal === cs.max;
       var isFail = !isAbsent && rawVal !== "" && rawVal != null && numVal < failCutoff;
       body += "<td>" + markCell(val, isAbsent, isTop, isFail) + "</td>";
       body += "<td>" + (cs && cs.max != null ? "<b>" + cs.max + "</b>" : "&mdash;") + "</td>";
-      body += "<td>" + pctCell(pctObtained(val, MAXSUB)) + "</td></tr>";
+      body += "<td>" + pctCell(hasMark ? pctObtained(numVal, MAXSUB) : null) + "</td></tr>";
     });
     
     var hasPE = m.subjects.some(function (code) { return isPhysicalEducation(code); });
@@ -522,7 +529,7 @@
       if (rawVal != null && rawVal !== "") hasAnyMark = true;
       tot += (parseFloat(val) || 0);
     });
-    if (!hasAnyMark) tot = (s.marks[exam] && s.marks[exam].Total != null) ? s.marks[exam].Total : null;
+    if (!hasAnyMark) tot = null;
 
     body += "<tr class='total-row'><td class='subj'>Total</td>";
     body += "<td>" + (tot != null ? tot : "&mdash;") + "</td>";
@@ -1291,7 +1298,7 @@
     }
   }
 
-  function buildExamPDF(m, s, exam) {
+  function buildExamPDF(m, s, exam, failThreshold) {
     var jsPDF = window.jspdf.jsPDF;
     var doc = new jsPDF({ unit: "pt", format: "a4" });
     var W = doc.internal.pageSize.getWidth();
@@ -1357,7 +1364,7 @@
     
     var isClass12 = (currentStudentGrade === "12" || currentStudentGrade === "XII" || !currentStudentGrade) ||
                     (typeof $("#grade") !== "undefined" && $("#grade") && ($("#grade").value === "12" || $("#grade").value === "XII"));
-    var failCutoff = isClass12 ? 45 : 30;
+    var failCutoff = examFailCutoff(exam, currentStudentGrade, failThreshold);
 
     var head = ["Subject", "Marks Obtained", "Class Highest", "Percentage"];
     var rows = [];
@@ -1366,14 +1373,17 @@
       var r = [(full || code) + " (" + code + ")"];
       var rawVal = s.marks[exam][code];
       var isAbsent = (rawVal === "AB" || rawVal === "ab");
-      var v = (rawVal == null || isAbsent || rawVal === "") ? 0 : rawVal;
-      var numV = parseFloat(v) || 0;
+      var hasMark = rawVal != null && rawVal !== "" && !isAbsent;
+      var v = hasMark ? rawVal : null;
+      var numV = hasMark ? (parseFloat(rawVal) || 0) : 0;
       var cs = m.classStats[exam] && m.classStats[exam].subjects[code];
       var isTop = cs && numV > 0 && numV === cs.max;
       var isFail = !isAbsent && rawVal !== "" && rawVal != null && numV < failCutoff;
 
       if (isAbsent) {
         r.push("AB");
+      } else if (!hasMark) {
+        r.push("-");
       } else if (isTop) {
         r.push({ text: String(v), isTop: true });
       } else if (isFail) {
@@ -1382,7 +1392,7 @@
         r.push(String(v));
       }
       r.push((cs && cs.max != null) ? String(cs.max) : "-");
-      r.push(Math.round(numV / MAXSUB * 1000)/10 + "%");
+      r.push(hasMark ? Math.round(numV / MAXSUB * 1000)/10 + "%" : "-");
       rows.push(r);
     });
     var hasPE = m.subjects.some(function (code) { return isPhysicalEducation(code); });
@@ -1399,7 +1409,7 @@
       if (rawVal != null && rawVal !== "") hasAnyMark = true;
       tot += (parseFloat(val) || 0);
     });
-    if (!hasAnyMark) tot = (s.marks[exam] && s.marks[exam].Total != null) ? s.marks[exam].Total : null;
+    if (!hasAnyMark) tot = null;
 
     totRow.push(tot != null ? String(tot) : "-");
     totRow.push(m.classStats[exam].total ? String(m.classStats[exam].total.max) : "-");

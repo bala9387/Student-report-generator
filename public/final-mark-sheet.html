@@ -1550,8 +1550,10 @@
 
       function numVal(v) {
         if (v === "" || v == null) return null;
-        var n = parseFloat(v);
-        return isNaN(n) ? null : n;
+        var text = String(v).trim();
+        if (!text) return null;
+        var n = Number(text);
+        return isFinite(n) ? n : null;
       }
 
       /* ── Render Report Card onto Document ── */
@@ -1590,10 +1592,18 @@
           { key: "fp3", label: "FP III" },
           { key: "fp4", label: "FP IV" }
         ];
-        function examVal(sub, col) {
+        function examRawVal(sub, col) {
           var v = sub[col.key];
           if ((v === undefined || v === "" || v == null) && col.fallback) v = sub[col.fallback];
-          return numVal(v);
+          return v;
+        }
+        function examVal(sub, col) {
+          return numVal(examRawVal(sub, col));
+        }
+        function examDisplayVal(raw, numeric) {
+          if (numeric !== null) return numeric;
+          var label = String(raw == null ? "" : raw).trim();
+          return label ? esc(label) : '—';
         }
         function round1(n) { return Math.round(n * 10) / 10; }
 
@@ -1624,7 +1634,9 @@
           html += '<tr>';
           html += '<td>' + (idx + 1) + '</td>';
           html += '<td class="col-subject">' + esc(sub.name) + ' (' + esc(sub.code) + ')</td>';
-          vals.forEach(function (n) { html += '<td>' + (n !== null ? n : '—') + '</td>'; });
+          vals.forEach(function (n, ci) {
+            html += '<td>' + examDisplayVal(examRawVal(sub, EXAM_COLS[ci]), n) + '</td>';
+          });
           html += '<td class="total-col">' + (validVals.length > 0 ? rowTotal : '—') + '</td>';
           html += '<td class="avg-col">' + (avgPct !== null ? (avgPct + '%') : '—') + '</td>';
           html += '<td class="perf-col">' + getPerfBadge(perfLevel) + '</td>';
@@ -1698,12 +1710,34 @@
 
         var subjects = subList.filter(function (s) { return s !== "Total" && s !== "Total500"; }).map(function (s) {
           var full = (m.subjectFull && m.subjectFull[s]) || s;
-          var c1 = st.marks["CU 1"] ? st.marks["CU 1"][s] : "";
-          var t1 = st.marks["TE 1"] ? st.marks["TE 1"][s] : "";
-          var half = st.marks["TE 2"] ? st.marks["TE 2"][s] : "";
+          function readExamMark(exam) {
+            var marks = st.marks && st.marks[exam];
+            if (!marks) return "";
+            var value = marks[s];
+            if (value != null && value !== "") return value;
+
+            // PE is named PED, PE, 048, or Physical Education in different
+            // sheets. Resolve those aliases so the Half Portion (TE 2) value
+            // survives the Final Mark Sheet export mapping.
+            var code = String(s).trim().toUpperCase();
+            var name = String(full).trim().toUpperCase();
+            if (/^(PED|PE|0?48)$/.test(code) || /PHYSICAL EDUCATION|PHY\.?\s*EDU/.test(name)) {
+              for (var key in marks) {
+                if (!Object.prototype.hasOwnProperty.call(marks, key)) continue;
+                var normalizedKey = String(key).trim().toUpperCase();
+                if (/^(PED|PE|0?48|PHYSICAL EDUCATION|PHY\.?\s*EDU)$/.test(normalizedKey)) {
+                  var aliasValue = marks[key];
+                  if (aliasValue != null && aliasValue !== "") return aliasValue;
+                }
+              }
+            }
+            return "";
+          }
+          var c1 = readExamMark("CU 1");
+          var t1 = readExamMark("TE 1");
+          var half = readExamMark("TE 2");
           function fpMark(part) {
-            var ex = st.marks["CU 2 - " + part];
-            return (ex && ex[s] != null) ? ex[s] : "";
+            return readExamMark("CU 2 - " + part);
           }
           return {
             code: s,
@@ -1737,7 +1771,9 @@
         if (!rClean) return null;
         var res = await fetch("/api/lookup?mode=final&roll=" + encodeURIComponent(rClean) + "&grade=" + encodeURIComponent(grade || "12") + "&_t=" + Date.now());
         var data = await res.json();
-        if (!res.ok || !data.found || !data.student) return null;
+        if (!res.ok) throw new Error(data.error || "Could not load the live marks (HTTP " + res.status + ").");
+        if (data.live !== true) throw new Error("Live marks are temporarily unavailable. The report was not loaded; please try again shortly.");
+        if (!data.found || !data.student) return null;
         return buildLiveDataFromLookup(data);
       }
 
@@ -2274,19 +2310,12 @@
           var usableH = ph - margin * 2;
 
           var added = 0;
-          var skipped = [];
 
           for (var i = 0; i < rolls.length; i++) {
             setBulkStatus("Generating " + (i + 1) + " / " + rolls.length + " — " + rolls[i] + " …");
 
-            var liveData;
-            try {
-              liveData = await fetchFinalStudent(rolls[i], grade);
-            } catch (e) {
-              liveData = null;
-            }
-
-            if (!liveData) { skipped.push(rolls[i]); continue; }
+            var liveData = await fetchFinalStudent(rolls[i], grade);
+            if (!liveData) throw new Error("No live marks for " + rolls[i] + ". No PDF was saved.");
 
             renderStudentReport(liveData);
             // allow the DOM to paint the newly rendered card before capture
@@ -2319,11 +2348,7 @@
           var safeStream = String(stream).replace(/[^a-zA-Z0-9]+/g, "_");
           pdf.save("Final_Mark_Sheets_" + safeStream + "_Grade" + grade + ".pdf");
 
-          if (skipped.length) {
-            setBulkStatus("Done: " + added + " report(s) saved. Skipped (no data): " + skipped.join(", "), "err");
-          } else {
-            setBulkStatus("Done — " + added + " report(s) saved to one PDF.", "ok");
-          }
+          setBulkStatus("Done — " + added + " report(s) saved to one PDF.", "ok");
         } catch (err) {
           if (err && (err.message === "session-expired" || err.message === "not-authed")) {
             setBulkStatus("Session expired — please sign in again.", "err");

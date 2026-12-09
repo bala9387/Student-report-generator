@@ -64,6 +64,18 @@
     // TE 2 (Second Half) has its own block after IV Full; it used to share 24 with II Full.
     "TE 2": 45
   };
+  // Class XI tabs have seven subject columns (including Tamil), then Total and
+  // Rank. The existing workbook has CU 1, TE 1, I Full and TE 2; later Full
+  // Portion parts use separate blocks after TE 2 so they cannot overwrite it.
+  var BLOCK_START_G11 = {
+    "CU 1": 6,
+    "TE 1": 15,
+    "CU 2 - I Full": 24,
+    "CU 2 - II Full": 42,
+    "CU 2 - III Full": 51,
+    "CU 2 - IV Full": 60,
+    "TE 2": 33
+  };
   // Grade 12 has 8 columns per exam block (5 subjects + Total of 500 + PED + Total)
   var BLOCK_START_G12 = {
     "CU 1": 3,
@@ -373,6 +385,13 @@
       "10 M": ["ENG", "TAM", "MAT", "SCI", "SOC", "AI"],
       "10 S": ["ENG", "TAM", "MAT", "SCI", "SOC", "AI"]
     };
+    var G11_SUBJECTS = {
+      "Bio - Maths": ["PHY", "CHE", "MAT", "BIO", "ENG", "TAM", "PED"],
+      "Maths - CS": ["PHY", "CHE", "MAT", "CS", "ENG", "TAM", "PED"],
+      "Bio - CS": ["PHY", "CHE", "CS", "BIO", "ENG", "TAM", "PED"],
+      "Applied Math": ["ENG", "Eco", "Bs", "Acc", "A.Math", "TAM", "PED"],
+      "CS": ["ENG", "Eco", "Bs", "Acc", "CS", "TAM", "PED"]
+    };
 
     // ---- group tabs ----
     groups.forEach(function (g) {
@@ -385,7 +404,8 @@
       }
       var header = rows[firstIdx - 1] || rows[0];
       var modeLabel = STREAM_ALIAS[g] || g;
-      var defaultSubs = DEFAULT_SUBJECTS[modeLabel] || DEFAULT_SUBJECTS[g] || [];
+      var isClass11 = (String(grade || "").trim() === "11" || String(grade || "").trim() === "XI");
+      var defaultSubs = (isClass11 && G11_SUBJECTS[modeLabel]) || DEFAULT_SUBJECTS[modeLabel] || DEFAULT_SUBJECTS[g] || [];
       var subjects = [];
       if (defaultSubs && defaultSubs.length > 0) {
         subjects = defaultSubs.slice();
@@ -405,9 +425,8 @@
       EXAMS.forEach(function (ex) { dist[ex] = {}; subjects.forEach(function (s) { dist[ex][s] = []; }); distTotal[ex] = []; });
 
       var isClass12 = (String(grade || "").trim() === "12" || String(grade || "").trim() === "XII" || !grade);
-      var isClass11 = (String(grade || "").trim() === "11" || String(grade || "").trim() === "XI");
       var isClass10 = (String(grade || "").trim() === "10" || String(grade || "").trim() === "X");
-      var activeBlock = isClass12 ? BLOCK_START_G12 : BLOCK_START;
+      var activeBlock = isClass12 ? BLOCK_START_G12 : (isClass11 ? BLOCK_START_G11 : BLOCK_START);
 
       var fpeRows = (isClass12 && sheets["Full Portion Exam (FPE)"]) ? studentRows(sheets["Full Portion Exam (FPE)"]) : [];
       var fpeByRoll = {};
@@ -462,7 +481,7 @@
                 rm[s] = "";
               } else {
                 var v = num(rawCell);
-                if (v == null) v = 0;
+                if (v == null) { rm[s] = ""; return; }
                 rm[s] = v;
                 dist[ex][s].push(v);
                 hasSubjectMark = true;
@@ -516,7 +535,7 @@
                 rm[s] = "";
               } else {
                 var v = num(rawCell);
-                if (v == null) v = 0;
+                if (v == null) { rm[s] = ""; return; }
                 rm[s] = v;
                 dist[ex][s].push(v);
                 hasSubjectMark = true;
@@ -535,11 +554,12 @@
 
             var isTE = (ex === "TE 1" || ex === "TE 2");
             var hasPE = subjects.some(function (subj) { return isPhysicalEducation(subj); });
-            var tot = (base != null) ? (isClass12 ? num(cell(row, base + 7)) : num(cell(row, base + 6))) : null;
+            var totOffset = isClass12 || isClass11 ? 7 : 6;
+            var tot = (base != null) ? num(cell(row, base + totOffset)) : null;
             if (isClass12 && isTE && hasPE) {
               tot = sumNonPE;
-            } else if (isClass11) {
-              tot = hasSubjectMark ? sumSubject : (tot != null ? tot : 0);
+            } else if (isClass11 && tot == null && hasSubjectMark) {
+              tot = sumSubject;
             } else if ((tot == null || tot === 0) && hasSubjectMark) {
               tot = sumSubject;
             }
