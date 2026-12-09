@@ -1281,20 +1281,12 @@
   function savePdf(doc, filename) {
     var name = filename.endsWith(".pdf") ? filename : (filename + ".pdf");
     try {
-      var dataUri = doc.output("datauristring");
-      var a = document.createElement("a");
-      a.href = dataUri;
-      a.setAttribute("download", name);
-      a.style.display = "none";
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(function () {
-        try { document.body.removeChild(a); } catch (e) {}
-      }, 1000);
-      return;
-    } catch (e) {
-      console.warn("savePdf datauristring error, falling back to doc.save:", e);
+      // jsPDF's save() downloads a Blob. Data-URI links are silently blocked
+      // by some browsers even when the PDF itself was generated successfully.
       doc.save(name);
+    } catch (e) {
+      console.error("Could not download the PDF:", e);
+      window.alert("Could not download the PDF. Please try again.");
     }
   }
 

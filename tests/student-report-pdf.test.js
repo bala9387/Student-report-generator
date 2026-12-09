@@ -16,9 +16,10 @@ test('individual report PDFs preserve 10, zero, absent and blank marks in all gr
   const dom = new JSDOM(html, { url: 'https://example.test/', runScripts: 'outside-only' });
   t.after(() => dom.window.close());
   dom.window.jspdf = { jsPDF };
-  const instrumented = source.replace(/\bload\(false\);\s*\}\)\(\);\s*$/, `window.__testApi = {
+  const instrumented = source.replace(/\bload\(false\);\s*\}\)\(\);\s*$/, `var originalSavePdf = savePdf;\nwindow.__testApi = {
     setData(data, grade) { DATA = data; currentStudentGrade = grade; },
     setPdfSink(sink) { savePdf = sink; },
+    callDefaultSavePdf(doc, filename) { originalSavePdf(doc, filename); },
     buildExamPDF
   };\n})();`);
   assert.notEqual(instrumented, source);
@@ -26,6 +27,13 @@ test('individual report PDFs preserve 10, zero, absent and blank marks in all gr
 
   let pdfBuffer;
   dom.window.__testApi.setPdfSink(doc => { pdfBuffer = Buffer.from(doc.output('arraybuffer')); });
+
+  let savedName;
+  dom.window.__testApi.callDefaultSavePdf({
+    save(name) { savedName = name; },
+    output() { throw new Error('Data URI path should not be used'); },
+  }, 'example.pdf');
+  assert.equal(savedName, 'example.pdf');
 
   for (const [grade, subjects] of [
     ['10', ['ENG', 'TAM', 'MAT', 'SCI', 'SOC', 'AI']],
