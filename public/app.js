@@ -664,7 +664,7 @@
   function renderSchoolTop(host, top) {
     lastSchoolTop = top;
     currentPDF = { type: "top-school" };
-    var maxTot = maxTotalMarks();
+    var maxTot = top.totalMax || maxTotalMarks();
 
     var head = el("div", "rep-head");
     head.innerHTML = "<div class='rep-banner'>" + esc(BANNER) + "</div>" +
@@ -691,15 +691,21 @@
       });
     });
 
+    if (!top.list.length) {
+      host.appendChild(el("p", "note-top", "<b>No marks entered yet</b> for <b>" + esc(formatExamName(top.exam)) + "</b>."));
+      return;
+    }
+
     var scroll = el("div", "tbl-scroll");
     var tbl = el("table", "grid");
     var h = "<thead><tr><th>Rank</th><th>Name</th><th>Roll No</th><th>Stream</th><th>Total Marks</th><th>Percentage</th></tr></thead><tbody>";
     top.list.forEach(function (s) {
       var e = s.exams[top.exam];
-      var pct = pctObtained(e.total, maxTot);
+      var rowMax = e.totalMax || maxTot;
+      var pct = pctObtained(e.total, rowMax);
       h += "<tr class='" + lbRowClass(e.rank).trim() + "'><td>" + rankBadge(e.rank, top.classSize) +
         "</td><td class='lb-name'>" + esc(s.name) + "</td><td>" + esc(s.rollNo) + "</td><td>" +
-        esc(domainLabel(s.domainName)) + "</td><td>" + e.total + " / " + maxTot +
+        esc(domainLabel(s.domainName)) + "</td><td>" + e.total + " / " + rowMax +
         "</td><td>" + (pct != null ? pct + "%" : "—") + "</td></tr>";
     });
     h += "</tbody>";
@@ -709,7 +715,7 @@
   function renderStreamTop(host, top) {
     lastStreamTop = top;
     currentPDF = { type: "top-stream" };
-    var maxTot = maxTotalMarks();
+    var maxTot = top.totalMax || maxTotalMarks();
 
     var head = el("div", "rep-head");
     head.innerHTML = "<div class='rep-banner'>" + esc(BANNER) + "</div>" +
@@ -736,6 +742,11 @@
       });
     });
 
+    if (!top.groups.length) {
+      host.appendChild(el("p", "note-top", "<b>No marks entered yet</b> for <b>" + esc(formatExamName(top.exam)) + "</b>."));
+      return;
+    }
+
     top.groups.forEach(function (g) {
       host.appendChild(el("div", "lb-stream-heading", esc(domainLabel(g.domain)) + " &middot; " + g.size + " students"));
       var scroll = el("div", "tbl-scroll");
@@ -743,9 +754,10 @@
       var h = "<thead><tr><th>Rank</th><th>Name</th><th>Roll No</th><th>Total Marks</th><th>Percentage</th></tr></thead><tbody>";
       g.list.forEach(function (s) {
         var e = s.exams[top.exam];
-        var pct = pctObtained(e.total, maxTot);
+        var rowMax = e.totalMax || maxTot;
+        var pct = pctObtained(e.total, rowMax);
         h += "<tr class='" + lbRowClass(e.domainRank).trim() + "'><td>" + rankBadge(e.domainRank, e.domainSize) +
-          "</td><td class='lb-name'>" + esc(s.name) + "</td><td>" + esc(s.rollNo) + "</td><td>" + e.total + " / " + maxTot +
+          "</td><td class='lb-name'>" + esc(s.name) + "</td><td>" + esc(s.rollNo) + "</td><td>" + e.total + " / " + rowMax +
           "</td><td>" + (pct != null ? pct + "%" : "—") + "</td></tr>";
       });
       h += "</tbody>";
@@ -791,6 +803,10 @@
     });
 
     if (!data.list || data.list.length === 0) {
+      if (data.conductedExams && data.conductedExams.indexOf(data.exam) === -1) {
+        host.appendChild(el("p", "note-top", "<b>No marks entered yet</b> for <b>" + esc(formatExamName(data.exam)) + "</b>."));
+        return;
+      }
       var noFoundDesc = minFails === 1 ? "no students failed in any subject" : "no students failed in more than 3 subjects";
       host.appendChild(el("p", "note-top", "<b>No aspiring achievers found</b> for <b>" + esc(formatExamName(data.exam)) + "</b> (" + noFoundDesc + ")."));
       return;
@@ -1439,7 +1455,7 @@
     var jsPDF = window.jspdf.jsPDF;
     var doc = new jsPDF({ unit: "pt", format: "a4" });
     var top = lastSchoolTop;
-    var maxTot = maxTotalMarks();
+    var maxTot = top.totalMax || maxTotalMarks();
 
     var y = pdfHeader(doc, "Top Performers",
       "School-wide · Academic Year " + DATA.meta.academicYear);
@@ -1449,10 +1465,11 @@
 
     var rows = top.list.map(function (s) {
       var e = s.exams[top.exam];
-      var pct = pctObtained(e.total, maxTot);
+      var rowMax = e.totalMax || maxTot;
+      var pct = pctObtained(e.total, rowMax);
       var rankCell = e.rank === 1 ? { text: String(e.rank), isTop: true } : String(e.rank);
       return [rankCell, s.name, s.rollNo, domainLabel(s.domainName),
-        e.total + " / " + maxTot, pct != null ? pct + "%" : "-"];
+        e.total + " / " + rowMax, pct != null ? pct + "%" : "-"];
     });
     drawTable(doc, {
       startY: y, colWidths: [50, 140, 85, 110, 75, 55],
@@ -1468,7 +1485,7 @@
     var jsPDF = window.jspdf.jsPDF;
     var doc = new jsPDF({ unit: "pt", format: "a4" });
     var top = lastStreamTop;
-    var maxTot = maxTotalMarks();
+    var maxTot = top.totalMax || maxTotalMarks();
     var pageH = doc.internal.pageSize.getHeight();
 
     var y = pdfHeader(doc, "Top Performers by Stream", "Academic Year " + DATA.meta.academicYear);
@@ -1482,9 +1499,10 @@
       y = sectionBar(doc, y, domainLabel(g.domain) + " · " + g.size + " students");
       var rows = g.list.map(function (s) {
         var e = s.exams[top.exam];
-        var pct = pctObtained(e.total, maxTot);
+        var rowMax = e.totalMax || maxTot;
+        var pct = pctObtained(e.total, rowMax);
         var rankCell = e.domainRank === 1 ? { text: String(e.domainRank), isTop: true } : String(e.domainRank);
-        return [rankCell, s.name, s.rollNo, e.total + " / " + maxTot, pct != null ? pct + "%" : "-"];
+        return [rankCell, s.name, s.rollNo, e.total + " / " + rowMax, pct != null ? pct + "%" : "-"];
       });
       y = drawTable(doc, {
         startY: y, colWidths: [60, 175, 100, 95, 85],

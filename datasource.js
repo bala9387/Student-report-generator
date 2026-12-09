@@ -34,7 +34,11 @@
     "PCBM": "Bio - Maths",
     "PCCM": "Maths - CS",
     "PCBC": "Bio - CS",
-    "A.Math": "Applied Math"
+    "A.Math": "Applied Math",
+    "Bio-Math": "Bio - Maths",
+    "Math-CS": "Maths - CS",
+    "Bio-CS": "Bio - CS",
+    "Applied-Math": "Applied Math"
   };
 
   function getGradeGroups(grade) {
@@ -270,13 +274,13 @@
       var streamStr = String(cell(row, 3)).trim() + " " + String(cell(row, 4)).trim() + " " + String(cell(row, 5)).trim();
       var stream = streamStr.split(/\s+/).filter(Boolean);
 
-      // Auto-assign Class 10 streams based on roll number prefix
+      // Grade 10 roll prefixes identify sections; higher grades use subject streams.
       var rollUpper = roll.toUpperCase();
-      if (/^26(X)?H/i.test(rollUpper)) {
+      if ((grade === "10" || grade === "X") && /^26(X)?H/i.test(rollUpper)) {
         stream = ["10 H"];
-      } else if (/^26(X)?M/i.test(rollUpper)) {
+      } else if ((grade === "10" || grade === "X") && /^26(X)?M/i.test(rollUpper)) {
         stream = ["10 M"];
-      } else if (/^26(X)?S/i.test(rollUpper)) {
+      } else if ((grade === "10" || grade === "X") && /^26(X)?S/i.test(rollUpper)) {
         stream = ["10 S"];
       }
 
